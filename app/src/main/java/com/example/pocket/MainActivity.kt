@@ -1,6 +1,10 @@
 package com.example.pocket
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.graphics.Color
@@ -37,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var nativeVideo: PlayerView
     private var videoPlayer: ExoPlayer? = null
     private var nativePlaying = false
+    private var errorDialogVisible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,7 +111,7 @@ class MainActivity : Activity() {
                         runOnUiThread { playFloating(stream, position) }
                     } catch (e: Exception) {
                         Log.e("Pocket", "PiP extraction failed for $url", e)
-                        runOnUiThread { busy = false; showPlaybackError(e, "video") }
+                        runOnUiThread { busy = false; showPlaybackError(e, "video", url) }
                     }
                 }
             }
@@ -118,7 +123,12 @@ class MainActivity : Activity() {
             player.addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     Log.e("Pocket", "PiP playback failed", error)
-                    Toast.makeText(this@MainActivity, "Video không phát được; hãy thử video khác", Toast.LENGTH_LONG).show()
+                    val details = PlaybackError.describe("video playback ${error.errorCodeName}", null, error)
+                    PlaybackError.save(this@MainActivity, details)
+                    if (!isInPictureInPictureMode) {
+                        PlaybackError.take(this@MainActivity)
+                        showPlaybackError(error, "video", null)
+                    }
                     stopFloating()
                 }
             })
@@ -141,7 +151,7 @@ class MainActivity : Activity() {
             }
         } catch (e: Exception) {
             Log.e("Pocket", "PiP setup failed", e)
-            stopFloating(); showPlaybackError(e, "video")
+            stopFloating(); showPlaybackError(e, "video", null)
         } finally { busy = false }
     }
     private fun stopFloating() {
@@ -166,14 +176,32 @@ class MainActivity : Activity() {
             } else onFound(current)
         }
     }
-    private fun showPlaybackError(error: Exception, mode: String) {
+    private fun showPlaybackError(error: Exception, mode: String, url: String?) {
         val reason = when {
             error.message?.contains("403") == true -> "Liên kết phát đã bị từ chối"
             error.message?.contains("429") == true -> "YouTube đang giới hạn truy cập"
             error is java.net.UnknownHostException -> "Kiểm tra kết nối Internet"
             else -> "Không mở được $mode của video này; hãy thử video khác"
         }
-        Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+        showErrorDetails(reason, PlaybackError.describe(mode, url, error))
+    }
+    private fun showErrorDetails(reason: String, details: String) {
+        if (errorDialogVisible || isFinishing || isDestroyed) return
+        errorDialogVisible = true
+        AlertDialog.Builder(this)
+            .setMessage(reason)
+            .setPositiveButton("Sao chép lỗi") { _, _ ->
+                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("Pocket error", details))
+                Toast.makeText(this, "Đã sao chép", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Đóng", null)
+            .setOnDismissListener { errorDialogVisible = false }
+            .show()
+    }
+    override fun onResume() {
+        super.onResume()
+        PlaybackError.take(this)?.let { showErrorDetails("Không phát được âm thanh", it) }
     }
     private fun startAudio() {
         if (busy) return
@@ -196,7 +224,7 @@ class MainActivity : Activity() {
                     }
                 } catch (e: Exception) {
                     Log.e("Pocket", "Audio extraction failed for $current", e)
-                    runOnUiThread { busy = false; showPlaybackError(e, "âm thanh") }
+                    runOnUiThread { busy = false; showPlaybackError(e, "âm thanh", current) }
                 }
             }
         }
