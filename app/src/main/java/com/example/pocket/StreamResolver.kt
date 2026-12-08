@@ -35,6 +35,6 @@ object StreamResolver {
         val info = StreamInfo.getInfo(service, url)
         val stream = info.audioStreams.firstOrNull { it.url != null }
             ?: error("Không có luồng âm thanh cho video này")
-        return stream.url to info.name
+        return requireNotNull(stream.url) to info.name
     }
 }
