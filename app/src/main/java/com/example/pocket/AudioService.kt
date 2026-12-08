@@ -19,6 +19,8 @@ class AudioService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.e("Pocket", "Background audio playback failed", error)
+                PlaybackError.save(this@AudioService,
+                    PlaybackError.describe("audio playback ${error.errorCodeName}", null, error))
                 Toast.makeText(this@AudioService, "Không phát được âm thanh; hãy thử video khác", Toast.LENGTH_LONG).show()
                 stopSelf()
             }
