@@ -5,6 +5,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import android.util.Log
+import android.widget.Toast
 
 class AudioService : MediaSessionService() {
     private lateinit var player: ExoPlayer
@@ -12,6 +16,13 @@ class AudioService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         player = ExoPlayer.Builder(this).build()
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                Log.e("Pocket", "Background audio playback failed", error)
+                Toast.makeText(this@AudioService, "Không phát được âm thanh; hãy thử video khác", Toast.LENGTH_LONG).show()
+                stopSelf()
+            }
+        })
         session = MediaSession.Builder(this, player).build()
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
