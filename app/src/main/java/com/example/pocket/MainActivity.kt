@@ -17,6 +17,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.util.Log
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -28,6 +34,9 @@ class MainActivity : Activity() {
     private var customVideo: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private lateinit var videoLayer: FrameLayout
+    private lateinit var nativeVideo: PlayerView
+    private var videoPlayer: ExoPlayer? = null
+    private var nativePlaying = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,6 +72,7 @@ class MainActivity : Activity() {
             }
         }
         videoLayer = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); visibility = View.GONE }
+        nativeVideo = PlayerView(this).apply { useController = false }
         root.addView(toolbar)
         root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(videoLayer, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -84,21 +94,90 @@ class MainActivity : Activity() {
         web.loadUrl(url)
     }
     private fun enterFloating() {
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
-            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+        if (busy) return
+        currentVideo { url ->
+            busy = true
+            Toast.makeText(this, "Đang mở cửa sổ nổi…", Toast.LENGTH_SHORT).show()
+            web.evaluateJavascript("document.querySelector('video')?.currentTime || 0") { seconds ->
+                val position = (seconds.toDoubleOrNull() ?: 0.0).times(1000).toLong()
+                worker.execute {
+                    try {
+                        val (stream, _) = StreamResolver.resolveVideo(url)
+                        runOnUiThread { playFloating(stream, position) }
+                    } catch (e: Exception) {
+                        Log.e("Pocket", "PiP extraction failed for $url", e)
+                        runOnUiThread { busy = false; showPlaybackError(e, "video") }
+                    }
+                }
+            }
         }
+    }
+    private fun playFloating(stream: String, position: Long) {
+        try {
+            val player = ExoPlayer.Builder(this).build()
+            player.addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    Log.e("Pocket", "PiP playback failed", error)
+                    Toast.makeText(this@MainActivity, "Video không phát được; hãy thử video khác", Toast.LENGTH_LONG).show()
+                    stopFloating()
+                }
+            })
+            videoPlayer = player
+            nativeVideo.player = player
+            videoLayer.addView(nativeVideo, FrameLayout.LayoutParams(-1, -1))
+            videoLayer.visibility = View.VISIBLE
+            web.visibility = View.GONE
+            toolbar.visibility = View.GONE
+            nativePlaying = true
+            player.setMediaItem(MediaItem.fromUri(stream))
+            player.prepare()
+            player.seekTo(position)
+            player.play()
+            if (!enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())) {
+                stopFloating()
+                Toast.makeText(this, "Thiết bị không hỗ trợ cửa sổ nổi", Toast.LENGTH_SHORT).show()
+            } else {
+                web.evaluateJavascript("document.querySelector('video')?.pause()", null)
+            }
+        } catch (e: Exception) {
+            Log.e("Pocket", "PiP setup failed", e)
+            stopFloating(); showPlaybackError(e, "video")
+        } finally { busy = false }
+    }
+    private fun stopFloating() {
+        nativePlaying = false
+        nativeVideo.player = null
+        videoPlayer?.release(); videoPlayer = null
+        (nativeVideo.parent as? ViewGroup)?.removeView(nativeVideo)
+        videoLayer.visibility = View.GONE
+        web.visibility = View.VISIBLE
+        toolbar.visibility = View.VISIBLE
+    }
+    private fun currentVideo(onFound: (String) -> Unit) {
+        // YouTube changes pages without a WebView navigation; read the live page URL.
+        web.evaluateJavascript("location.href") { json ->
+            val current = try { org.json.JSONTokener(json).nextValue() as String } catch (_: Exception) { "" }
+            val uri = android.net.Uri.parse(current)
+            val host = uri.host?.lowercase()
+            val isYoutube = host == "youtube.com" || host == "m.youtube.com" || host == "www.youtube.com"
+            if (!isYoutube || !(uri.path == "/watch" && !uri.getQueryParameter("v").isNullOrEmpty()) &&
+                !(uri.path?.startsWith("/shorts/") == true)) {
+                Toast.makeText(this, "Hãy mở một video trước", Toast.LENGTH_SHORT).show()
+            } else onFound(current)
+        }
+    }
+    private fun showPlaybackError(error: Exception, mode: String) {
+        val reason = when {
+            error.message?.contains("403") == true -> "Liên kết phát đã bị từ chối"
+            error.message?.contains("429") == true -> "YouTube đang giới hạn truy cập"
+            error is java.net.UnknownHostException -> "Kiểm tra kết nối Internet"
+            else -> "Không mở được $mode của video này; hãy thử video khác"
+        }
+        Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
     }
     private fun startAudio() {
         if (busy) return
-        // YouTube is a single-page site; ask the page for its current URL instead of WebView.url.
-        web.evaluateJavascript("location.href") { json ->
-            val current = try { org.json.JSONTokener(json).nextValue() as String } catch (_: Exception) { "" }
-            if (!current.startsWith("https://www.youtube.com/watch") &&
-                !current.startsWith("https://m.youtube.com/watch") &&
-                !current.startsWith("https://youtube.com/watch") &&
-                !current.contains("youtube.com/shorts/")) {
-                Toast.makeText(this, "Hãy mở một video trước", Toast.LENGTH_SHORT).show(); return@evaluateJavascript
-            }
+        currentVideo { current ->
             busy = true
             Toast.makeText(this, "Đang mở âm thanh…", Toast.LENGTH_SHORT).show()
             worker.execute {
@@ -115,8 +194,9 @@ class MainActivity : Activity() {
                         busy = false
                         moveTaskToBack(true)
                     }
-                } catch (_: Exception) {
-                    runOnUiThread { busy = false; Toast.makeText(this, "Không mở được âm thanh của video này", Toast.LENGTH_LONG).show() }
+                } catch (e: Exception) {
+                    Log.e("Pocket", "Audio extraction failed for $current", e)
+                    runOnUiThread { busy = false; showPlaybackError(e, "âm thanh") }
                 }
             }
         }
@@ -128,12 +208,18 @@ class MainActivity : Activity() {
     }
     override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
-        toolbar.visibility = if (inPictureInPictureMode) View.GONE else if (customVideo == null) View.VISIBLE else View.GONE
+        if (!inPictureInPictureMode && nativePlaying) {
+            val position = videoPlayer?.currentPosition ?: 0L
+            stopFloating()
+            web.evaluateJavascript("(function(){var v=document.querySelector('video');if(v){v.currentTime=${position / 1000.0};v.play().catch(()=>{});}})()", null)
+        } else if (!nativePlaying) {
+            toolbar.visibility = if (inPictureInPictureMode) View.GONE else if (customVideo == null) View.VISIBLE else View.GONE
+        }
     }
     @Deprecated("Back compatibility")
     override fun onBackPressed() {
         when { customVideo != null -> hideCustomVideo(); web.canGoBack() -> web.goBack(); else -> super.onBackPressed() }
     }
-    override fun onDestroy() { web.destroy(); worker.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { if (nativePlaying) stopFloating(); web.destroy(); worker.shutdownNow(); super.onDestroy() }
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 }
